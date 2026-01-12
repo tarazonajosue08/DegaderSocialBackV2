@@ -4,7 +4,8 @@ const path = require('path');
 const AdCredit = require(path.join(__dirname, '../models/AdCredit'));
 const CreditTransaction = require(path.join(__dirname, '../models/CreditTransaction'));
 
-const MONGO_URI = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@cluster0.rvdlva0.mongodb.net/${process.env.DB_NAME}?retryWrites=true&w=majority&appName=Cluster0`;
+const DB_CLUSTER = process.env.DB_CLUSTER || 'cluster0.pcisms7.mongodb.net';
+const MONGO_URI = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@${DB_CLUSTER}/${process.env.DB_NAME}?appName=Cluster0`;
 
 /**
  * Script para agregar créditos a un usuario

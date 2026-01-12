@@ -189,7 +189,7 @@ app.use((err, req, res, next) => {
 
 // Conexión a MongoDB
 const DB_CLUSTER = process.env.DB_CLUSTER || 'cluster0.pcisms7.mongodb.net';
-const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@${DB_CLUSTER}/${process.env.DB_NAME}?retryWrites=true&w=majority&appName=Cluster0`;
+const uri = `mongodb+srv://${process.env.DB_USER}:${process.env.DB_PASS}@${DB_CLUSTER}/${process.env.DB_NAME}?appName=Cluster0`;
 
 // Debug: Mostrar la URI (sin la contraseña por seguridad)
 console.log('🔍 Intentando conectar a MongoDB...');
