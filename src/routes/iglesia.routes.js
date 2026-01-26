@@ -3,6 +3,7 @@ const router = express.Router();
 const multer = require('multer');
 const path = require('path');
 const iglesiaController = require('../controllers/iglesiaController');
+const memberController = require('../controllers/memberController');
 const { authenticate } = require('../middleware/auth.middleware');
 
 // Configurar multer para uploads de iglesias
@@ -63,8 +64,32 @@ router.post('/', iglesiaController.crearIglesia);
 router.get('/', iglesiaController.obtenerIglesias);
 router.get('/:id', iglesiaController.obtenerIglesia);
 router.post('/:id/join', iglesiaController.unirseIglesia);
+router.delete('/:id/join', iglesiaController.cancelarSolicitud);
 router.put('/:id', uploadMiddleware, iglesiaController.updateIglesia);
+router.put('/:id/fix-pastor', iglesiaController.fixPastor);
 router.post('/:id/solicitudes/:userId', iglesiaController.gestionarSolicitud);
+
+// ==========================================
+// Rutas de Gestión de Miembros
+// ==========================================
+
+// Obtener perfil de miembro
+router.get('/:iglesiaId/miembros/:userId', memberController.getMemberProfile);
+
+// Gestión de Ministerios (solo pastor/admin)
+router.post('/:iglesiaId/miembros/:userId/ministerios', memberController.agregarMinisterio);
+router.put('/:iglesiaId/miembros/:userId/ministerios/:ministerioId', memberController.actualizarMinisterio);
+router.delete('/:iglesiaId/miembros/:userId/ministerios/:ministerioId', memberController.eliminarMinisterio);
+
+// Actualizar rol principal (solo pastor/admin)
+router.put('/:iglesiaId/miembros/:userId/rol', memberController.actualizarRol);
+
+// Obtener miembros de un ministerio
+router.get('/:iglesiaId/ministerios/:ministerioNombre/miembros', memberController.getMiembrosMinisterio);
+
+// Enviar notificación a ministerio(s)
+router.post('/:iglesiaId/ministerios/notificar', memberController.notificarMinisterio);
+
 
 // Rutas de Chat
 router.get('/:id/messages', iglesiaController.getMessages);

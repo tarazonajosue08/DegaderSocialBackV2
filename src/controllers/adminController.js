@@ -16,10 +16,11 @@ const getSuspendedUsers = async (req, res) => {
         };
 
         const users = await User.find(query)
-            .select('nombreCompleto username avatar seguridad.fechaSuspension seguridad.fechaFinSuspension seguridad.motivoSuspension createdAt')
+            .select('nombres apellidos username social.fotoPerfil social.username seguridad.fechaSuspension seguridad.suspensionFin seguridad.motivoSuspension createdAt updatedAt')
             .sort({ [`seguridad.${sortBy}`]: -1 })
             .limit(limit * 1)
-            .skip((page - 1) * limit);
+            .skip((page - 1) * limit)
+            .lean({ virtuals: true }); // Enable virtuals in lean query
 
         const count = await User.countDocuments(query);
 
@@ -97,6 +98,17 @@ const liftSuspension = async (req, res) => {
             ipAddress: req.ip,
             userAgent: req.headers['user-agent']
         });
+
+        // Emitir evento de cambio de estado a través de Socket.IO
+        const io = req.app.get('io');
+        if (io) {
+            io.to(userId).emit('user:status_changed', {
+                userId,
+                status: 'activo',
+                action: 'suspension_lifted'
+            });
+            console.log(`📡 Evento user:status_changed emitido para usuario ${userId}`);
+        }
 
         return res.json({
             success: true,
@@ -245,6 +257,16 @@ const resolveTicket = async (req, res) => {
                 user.seguridad.fechaFinSuspension = null;
                 user.seguridad.motivoSuspension = null;
                 await user.save();
+
+                // Emitir evento para actualizar cliente en tiempo real
+                const io = req.app.get('io');
+                if (io) {
+                    io.to(user._id.toString()).emit('user:status_changed', {
+                        userId: user._id,
+                        status: 'activo',
+                        action: 'suspension_lifted_appeal'
+                    });
+                }
 
                 // Log de auditoría
                 await AuditLog.registrar({

@@ -10,6 +10,9 @@ const { uploadToR2, deleteFromR2 } = require('../services/r2Service');
  */
 const crearIglesia = async (req, res) => {
   try {
+    console.log('🔴 [CREAR IGLESIA] req.userId:', req.userId);
+    console.log('🔴 [CREAR IGLESIA] tipo:', typeof req.userId);
+
     const { nombre, ubicacion, denominacion, descripcion, contacto, reuniones } = req.body;
 
     // Validar campos requeridos básicos
@@ -30,6 +33,8 @@ const crearIglesia = async (req, res) => {
 
     await nuevaIglesia.save();
 
+    console.log('✅ [CREAR IGLESIA] Iglesia creada con pastor:', nuevaIglesia.pastorPrincipal);
+
     // Actualizar usuario para indicar que es miembro de iglesia
     await UserV2.findByIdAndUpdate(req.userId, {
       esMiembroIglesia: true,
@@ -46,6 +51,54 @@ const crearIglesia = async (req, res) => {
     res.status(500).json(formatErrorResponse('Error al crear iglesia', [error.message]));
   }
 };
+
+/**
+ * ENDPOINT TEMPORAL: Actualizar pastor de iglesia
+ * PUT /api/iglesias/:id/fix-pastor
+ */
+const fixPastor = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    console.log('🔧 [FIX PASTOR] Iglesia ID:', id);
+    console.log('🔧 [FIX PASTOR] Nuevo pastor (req.userId):', req.userId);
+
+    const iglesia = await Iglesia.findById(id);
+    if (!iglesia) {
+      return res.status(404).json(formatErrorResponse('Iglesia no encontrada'));
+    }
+
+    console.log('🔧 [FIX PASTOR] Pastor actual:', iglesia.pastorPrincipal);
+
+    // Actualizar el pastor principal
+    iglesia.pastorPrincipal = req.userId;
+
+    // Asegurarse de que el nuevo pastor esté en la lista de miembros
+    if (!iglesia.miembros.includes(req.userId)) {
+      iglesia.miembros.push(req.userId);
+    }
+
+    await iglesia.save();
+
+    // Actualizar el perfil del usuario
+    await UserV2.findByIdAndUpdate(req.userId, {
+      esMiembroIglesia: true,
+      eclesiastico: {
+        activo: true,
+        iglesia: iglesia._id,
+        rolPrincipal: 'pastor_principal'
+      }
+    });
+
+    console.log('✅ [FIX PASTOR] Pastor actualizado a:', iglesia.pastorPrincipal);
+
+    res.json(formatSuccessResponse('Pastor actualizado exitosamente', iglesia));
+  } catch (error) {
+    console.error('❌ [FIX PASTOR] Error:', error);
+    res.status(500).json(formatErrorResponse('Error al actualizar pastor', [error.message]));
+  }
+};
+
 
 /**
  * Obtener iglesias (Buscador)
@@ -141,51 +194,62 @@ const unirseIglesia = async (req, res) => {
     // Obtener datos del solicitante para la notificación
     const solicitante = await UserV2.findById(req.userId).select('nombres apellidos');
 
-    // Crear notificación para el pastor
-    const Notification = require('../models/Notification');
-    const nuevaNotificacion = await Notification.create({
-      receptor: iglesia.pastorPrincipal._id,
-      emisor: req.userId,
-      tipo: 'solicitud_iglesia',
-      contenido: `${solicitante.nombres.primero} ${solicitante.apellidos.primero} desea unirse a ${iglesia.nombre}`,
-      referencia: {
-        tipo: 'Iglesia',
-        id: iglesia._id
-      },
-      metadata: {
-        iglesiaNombre: iglesia.nombre,
-        solicitanteId: req.userId
-      }
-    });
+    // Construir nombre del solicitante de forma segura
+    const nombreSolicitante = solicitante?.nombres?.primero || solicitante?.nombres || 'Usuario';
+    const apellidoSolicitante = solicitante?.apellidos?.primero || solicitante?.apellidos || '';
+    const nombreCompleto = `${nombreSolicitante} ${apellidoSolicitante}`.trim();
 
-    // Emitir evento socket al pastor
-    const io = req.app.get('io');
-    if (io) {
-      // 1. Evento específico para la vista de iglesia (recarga lista miembros)
-      io.to(`user:${iglesia.pastorPrincipal._id}`).emit('nuevaSolicitudIglesia', {
-        iglesiaId: iglesia._id,
-        iglesiaNombre: iglesia.nombre,
-        solicitante: {
-          _id: req.userId,
-          nombres: solicitante.nombres,
-          apellidos: solicitante.apellidos
+    // Solo crear notificación si hay un pastor asignado
+    if (iglesia.pastorPrincipal && iglesia.pastorPrincipal._id) {
+      // Crear notificación para el pastor
+      const Notification = require('../models/Notification');
+
+      const nuevaNotificacion = await Notification.create({
+        receptor: iglesia.pastorPrincipal._id,
+        emisor: req.userId,
+        tipo: 'solicitud_iglesia',
+        contenido: `${nombreCompleto} desea unirse a ${iglesia.nombre}`,
+        referencia: {
+          tipo: 'Iglesia',
+          id: iglesia._id
+        },
+        metadata: {
+          iglesiaNombre: iglesia.nombre,
+          solicitanteId: req.userId
         }
       });
 
-      // 2. Evento genérico para la campanita de notificaciones (Dropdown)
-      try {
-        const fullNotification = await Notification.findById(nuevaNotificacion._id)
-          .populate('emisor', 'nombres apellidos social.fotoPerfil')
-          .populate('receptor', 'nombres apellidos social.fotoPerfil');
+      // Emitir evento socket al pastor
+      const io = req.app.get('io');
+      if (io) {
+        // 1. Evento específico para la vista de iglesia (recarga lista miembros)
+        io.to(`user:${iglesia.pastorPrincipal._id}`).emit('nuevaSolicitudIglesia', {
+          iglesiaId: iglesia._id,
+          iglesiaNombre: iglesia.nombre,
+          solicitante: {
+            _id: req.userId,
+            nombres: solicitante.nombres,
+            apellidos: solicitante.apellidos
+          }
+        });
 
-        if (fullNotification) {
-          // Usar 'notifications:userId' porque es donde el frontend NotificationsDropdown escucha
-          io.to(`notifications:${iglesia.pastorPrincipal._id}`).emit('newNotification', fullNotification);
-          console.log('🔔 Notificación enviada a socket notifications:', iglesia.pastorPrincipal._id);
+        // 2. Evento genérico para la campanita de notificaciones (Dropdown)
+        try {
+          const fullNotification = await Notification.findById(nuevaNotificacion._id)
+            .populate('emisor', 'nombres apellidos social.fotoPerfil')
+            .populate('receptor', 'nombres apellidos social.fotoPerfil');
+
+          if (fullNotification) {
+            // Usar 'notifications:userId' porque es donde el frontend NotificationsDropdown escucha
+            io.to(`notifications:${iglesia.pastorPrincipal._id}`).emit('newNotification', fullNotification);
+            console.log('🔔 Notificación enviada a socket notifications:', iglesia.pastorPrincipal._id);
+          }
+        } catch (err) {
+          console.error('Error emitiendo newNotification:', err);
         }
-      } catch (err) {
-        console.error('Error emitiendo newNotification:', err);
       }
+    } else {
+      console.warn('⚠️ La iglesia no tiene pastor asignado, no se enviará notificación');
     }
 
     // Devolver iglesia actualizada
@@ -195,7 +259,10 @@ const unirseIglesia = async (req, res) => {
 
     res.json(formatSuccessResponse('Solicitud enviada exitosamente', iglesiaActualizada));
   } catch (error) {
-    console.error('Error al unirse a iglesia:', error);
+    console.error('❌ Error al unirse a iglesia:', error);
+    console.error('Error stack:', error.stack);
+    console.error('Error name:', error.name);
+    console.error('Error message:', error.message);
     res.status(500).json(formatErrorResponse('Error al unirse a iglesia', [error.message]));
   }
 };
@@ -279,6 +346,52 @@ const updateIglesia = async (req, res) => {
 };
 
 /**
+ * Cancelar solicitud propia
+ * DELETE /api/iglesias/:id/join
+ */
+const cancelarSolicitud = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    const iglesia = await Iglesia.findById(id);
+    if (!iglesia) {
+      return res.status(404).json(formatErrorResponse('Iglesia no encontrada'));
+    }
+
+    // Verificar si existe la solicitud
+    const solicitudExistente = iglesia.solicitudes.find(s => s.usuario.toString() === req.userId.toString());
+    if (!solicitudExistente) {
+      return res.status(400).json(formatErrorResponse('No tienes una solicitud pendiente'));
+    }
+
+    // Remover la solicitud
+    const userIdString = req.userId.toString();
+    iglesia.solicitudes = iglesia.solicitudes.filter(s => s.usuario.toString() !== userIdString);
+    await iglesia.save();
+
+    // Emitir evento socket al usuario para actualizar UI
+    const io = req.app.get('io');
+    if (io) {
+      io.to(`user:${req.userId}`).emit('solicitudIglesiaRechazada', {
+        iglesiaId: iglesia._id,
+        iglesiaNombre: iglesia.nombre
+      });
+    }
+
+    // Devolver iglesia actualizada
+    const iglesiaActualizada = await Iglesia.findById(id)
+      .select('nombre ubicacion denominacion descripcion logo portada pastorPrincipal miembros solicitudes reuniones')
+      .populate('miembros', 'nombres apellidos social.fotoPerfil');
+
+    res.json(formatSuccessResponse('Solicitud cancelada exitosamente', iglesiaActualizada));
+  } catch (error) {
+    console.error('Error al cancelar solicitud:', error);
+    res.status(500).json(formatErrorResponse('Error al cancelar solicitud', [error.message]));
+  }
+};
+
+
+/**
  * Gestionar solicitud (Aprobar/Rechazar)
  * POST /api/iglesias/:id/solicitudes/:userId
  */
@@ -295,8 +408,21 @@ const gestionarSolicitud = async (req, res) => {
     }
 
     // Verificar permisos (solo pastor principal)
-    if (iglesia.pastorPrincipal.toString() !== req.userId.toString()) {
+    console.log('🔴 gestionarSolicitud - Verificando permisos...');
+    console.log('🔴 gestionarSolicitud - pastorPrincipal:', iglesia.pastorPrincipal);
+    console.log('🔴 gestionarSolicitud - tipo de pastorPrincipal:', typeof iglesia.pastorPrincipal);
+    console.log('🔴 gestionarSolicitud - req.userId:', req.userId);
+    console.log('🔴 gestionarSolicitud - tipo de req.userId:', typeof req.userId);
+
+    // Extraer el ID del pastor (puede ser ObjectId o objeto poblado)
+    const pastorId = iglesia.pastorPrincipal?._id || iglesia.pastorPrincipal;
+    console.log('🔴 gestionarSolicitud - pastorId extraído:', pastorId);
+    console.log('🔴 gestionarSolicitud - Comparación:', pastorId.toString(), '===', req.userId.toString());
+
+    if (pastorId.toString() !== req.userId.toString()) {
       console.log('❌ gestionarSolicitud - Sin permisos');
+      console.log('❌ gestionarSolicitud - Pastor ID:', pastorId.toString());
+      console.log('❌ gestionarSolicitud - User ID:', req.userId.toString());
       return res.status(403).json(formatErrorResponse('No tienes permisos para gestionar solicitudes'));
     }
 
@@ -606,10 +732,14 @@ module.exports = {
   obtenerIglesias,
   obtenerIglesia,
   unirseIglesia,
+  cancelarSolicitud,
   updateIglesia,
   gestionarSolicitud,
+  fixPastor,
   getMessages,
   sendMessage,
   deleteMessage,
   reactToMessage
 };
+
+

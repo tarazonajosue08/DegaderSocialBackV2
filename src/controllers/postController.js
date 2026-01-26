@@ -1071,6 +1071,147 @@ const toggleCommentLike = async (req, res) => {
   }
 };
 
+/**
+ * Actualizar publicación
+ * PUT /api/publicaciones/:id
+ */
+const updatePost = async (req, res) => {
+  try {
+    const { id } = req.params;
+    const { contenido } = req.body;
+
+    if (!isValidObjectId(id)) {
+      return res.status(400).json(formatErrorResponse('ID inválido'));
+    }
+
+    const post = await Post.findById(id);
+
+    if (!post) {
+      return res.status(404).json(formatErrorResponse('Publicación no encontrada'));
+    }
+
+    // Verificar que el usuario sea el autor
+    if (!post.usuario.equals(req.userId)) {
+      return res.status(403).json(formatErrorResponse('No tienes permiso para editar esta publicación'));
+    }
+
+    // Actualizar campos
+    if (contenido !== undefined) {
+      post.contenido = contenido;
+    }
+
+    // Nota: Por ahora solo permitimos editar texto para simplificar
+    // Si quisieras editar imágenes/videos, necesitarías lógica extra aquí
+
+    await post.save();
+
+    // Poblar para devolver data completa
+    await post.populate([
+      { path: 'usuario', select: 'nombres.primero apellidos.primero social.fotoPerfil username' },
+      { path: 'grupo', select: 'nombre tipo' },
+      { path: 'postOriginal' },
+      { path: 'comentarios.usuario', select: 'nombres.primero apellidos.primero social.fotoPerfil' }
+    ]);
+
+    // Emitir actualización
+    try {
+      if (global.emitPostUpdate) {
+        global.emitPostUpdate(post);
+      }
+    } catch (socketError) {
+      console.error('⚠️ [UPDATE POST] Socket emit error:', socketError);
+    }
+
+    // 🔔 NOTIFICAR EDICIÓN (Self-notification as requested)
+    try {
+      const notification = new Notification({
+        receptor: req.userId, // El mismo usuario recibe la notificación
+        emisor: req.userId,
+        tipo: 'post_editado',
+        contenido: 'editó la publicación', // El frontend mostrará "Nombre editó la publicación"
+        referencia: {
+          tipo: 'Post',
+          id: post._id
+        }
+      });
+      await notification.save();
+
+      // Poblar emisor para el socket
+      const notificationPopulated = await Notification.findById(notification._id)
+        .populate({
+          path: 'emisor',
+          select: 'nombres apellidos social.fotoPerfil username'
+        });
+
+      if (global.emitNotification) {
+        global.emitNotification(req.userId.toString(), notificationPopulated);
+      }
+    } catch (notifError) {
+      console.error('⚠️ [UPDATE POST] Notification error:', notifError);
+    }
+
+    // 🔔 NOTIFICAR MENCIONES EN EDICIÓN
+    try {
+      console.log('🔔 [UPDATE POST] Checking for mentions in:', contenido);
+      // Regex para encontrar @username (letras, números, puntos, guiones bajos)
+      const mentionRegex = /@([a-zA-Z0-9._-]+)/g;
+      const extractedMentions = (contenido || '').match(mentionRegex);
+
+      if (extractedMentions && extractedMentions.length > 0) {
+        // Eliminar duplicados y quitar el '@'
+        const uniqueMentions = [...new Set(extractedMentions)].map(m => m.slice(1));
+        console.log('🔔 [UPDATE POST] Mentions detected (clean):', uniqueMentions);
+
+        const User = require('../models/User.model');
+        const mentionedUsers = await User.find({
+          $or: [
+            { 'social.username': { $in: uniqueMentions } },
+            { 'username': { $in: uniqueMentions } }
+          ],
+          _id: { $ne: req.userId }
+        }).select('_id username social.username');
+
+        for (const user of mentionedUsers) {
+          // Verificar si ya se notificó recientemente (opcional, pero buena práctica)
+          // En este caso, el usuario pidió explícitamente notificar al editar
+
+          console.log('🔔 [UPDATE POST] Creating notification for:', user._id);
+          const notification = new Notification({
+            receptor: user._id,
+            emisor: req.userId,
+            tipo: 'post_editado', // Reusamos el tipo, el mensaje cambiará o el frontend lo manejará
+            contenido: 'te mencionó en una publicación editada', // Mensaje específico
+            referencia: {
+              tipo: 'Post',
+              id: post._id
+            }
+          });
+          await notification.save();
+
+          // Poblar y emitir
+          const notificationPopulated = await Notification.findById(notification._id)
+            .populate({
+              path: 'emisor',
+              select: 'nombres apellidos social.fotoPerfil username'
+            });
+
+          if (global.emitNotification) {
+            console.log('🔔 [UPDATE POST] Emitting socket to:', user._id.toString());
+            global.emitNotification(user._id.toString(), notificationPopulated);
+          }
+        }
+      }
+    } catch (notifError) {
+      console.error('⚠️ [UPDATE POST] Mention notification error:', notifError);
+    }
+
+    res.json(formatSuccessResponse('Publicación actualizada', post));
+  } catch (error) {
+    console.error('Error al actualizar publicación:', error);
+    res.status(500).json(formatErrorResponse('Error al actualizar publicación', [error.message]));
+  }
+};
+
 module.exports = {
   createPost,
   getFeed,
@@ -1081,5 +1222,6 @@ module.exports = {
   toggleCommentLike,
   addComment,
   sharePost,
-  deletePost
+  deletePost,
+  updatePost
 };

@@ -38,13 +38,14 @@ const createMeetingNotification = async (receptorId, emisorId, tipo, contenido, 
 };
 
 const createMeeting = async (req, res) => {
-  const { title, description, date, time, duration, meetLink, type, group, attendees } = req.body;
+  const { title, description, date, time, duration, meetLink, type, group, iglesia, attendees } = req.body;
   const creatorId = req.user.id;
 
   try {
     const newMeeting = new Meeting({
       creator: creatorId,
       group: group || null,
+      iglesia: iglesia || null,
       title,
       description,
       date,
@@ -56,6 +57,30 @@ const createMeeting = async (req, res) => {
     });
 
     await newMeeting.save();
+
+    // Si la reunión está asociada a una iglesia, agregarla al array reuniones de la iglesia
+    if (iglesia) {
+      const Iglesia = require('../models/Iglesia');
+
+      // Convertir la fecha a día de la semana
+      const meetingDate = new Date(date);
+      const diasSemana = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+      const dia = diasSemana[meetingDate.getDay()];
+
+      // Agregar la reunión al array reuniones de la iglesia
+      await Iglesia.findByIdAndUpdate(
+        iglesia,
+        {
+          $push: {
+            reuniones: {
+              nombre: title,
+              dia: dia,
+              hora: time
+            }
+          }
+        }
+      );
+    }
 
     // Poblar datos antes de emitir
     await newMeeting.populate('creator', 'nombres.primero apellidos.primero social.fotoPerfil');

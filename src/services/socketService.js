@@ -173,10 +173,22 @@ class SocketService {
     this.io.to(roomName).emit('newNotification', notification);
   }
 
-  emitMessage(conversationId, message) {
+  emitMessage(conversationId, message, participants = []) {
     if (!this.io) return;
+
+    // 1. Emitir a la sala de la conversación (para quien la tiene abierta)
     this.io.to(`conversation:${conversationId}`).emit('newMessage', message);
-    console.log(`💬 Mensaje emitido a conversación ${conversationId}`);
+
+    // 2. Emitir a cada participante (para notificaciones globales/navbar)
+    if (participants && participants.length > 0) {
+      participants.forEach(participant => {
+        const userId = participant._id || participant;
+        // Emitir a la sala personal del usuario
+        this.io.to(`user:${userId}`).emit('newMessage', message);
+      });
+    }
+
+    console.log(`💬 Mensaje emitido a conversación ${conversationId} y a ${participants ? participants.length : 0} participantes`);
   }
 
   emitGroupMessage(groupId, message) {
